@@ -4,42 +4,72 @@
 
 | 任务 | 工程目录 | 说明 |
 |---|---|---|
-| LED 闪烁 | [`LED/`](./LED) | STM32F103C8T6 + FreeRTOS，LED 每 500 ms 翻转一次，并通过 USART1 输出运行信息 |
+| 任务一 · LED 周期任务 | [`LED/`](./LED) | STM32F103C8T6 + FreeRTOS，LED 每 500 ms 翻转一次（早期单 LED 练习版本） |
+| 任务一 · 队列驱动串口接收解析 | [`UART_RecvTag/`](./UART_RecvTag) | 在 LED 周期任务基础上，基于消息队列驱动 DMA 串口接收与协议解析 |
 
-## LED 任务
+---
+
+## UART_RecvTag（任务一完整工程）
 
 ### 功能说明
 
 - 主控：STM32F103C8T6（LQFP48）
-- LED 引脚：PB15，推挽输出，初始低电平
-- 串口：USART1，PA9 为 TX、PA10 为 RX
-- 系统时钟：HSE 8 MHz，PLL 9 倍频，SYSCLK 为 72 MHz
 - 操作系统：FreeRTOS（CMSIS-RTOS V2）
-- `LEDTask` 使用 `osDelayUntil()` 保持约 500 ms 的固定周期，翻转 PB15，并通过 `printf()` 输出翻转次数、实际间隔和系统节拍
-- `EventTask` 为低优先级任务，当前仅周期延时
+- LED 周期任务 `LEDTask`：PB15 推挽输出，使用 `osDelayUntil()` 保持约 500 ms 的固定周期翻转一次（完整亮灭周期约 1 s）
+- 串口：USART1，PA9 为 TX、PA10 为 RX，115200 8N1，使用 DMA 接收
+- 事件任务 `UartEventTask`：阻塞等待消息队列；收到消息后取出接收数据，校验帧格式与 CRC16，解析 `speed`、`position`、`current` 三个量并更新对应变量；队列为空时进入阻塞等待，让出 CPU
+
+### 中断与任务分工
+
+接收中断回调 `HAL_UARTEx_RxEventCallback` 中**只做**三件事：把本批接收长度与数据副本拷贝成一条消息入队、重新武装 DMA 接收；**不在中断中解包、做 CRC 校验或更新反馈变量**。协议解析全部交给串口事件任务完成。
+
+| 对比内容 | 周期任务 LEDTask | 事件任务 UartEventTask |
+|---|---|---|
+| 执行依据 | 到达下一个计划执行时间 | 队列中有接收消息 |
+| 没有工作时 | 阻塞等待下一周期 | 阻塞等待队列消息 |
+| 典型用途 | LED 指示、周期采样、控制计算 | 串口数据解析 |
+
+### 通信协议
+
+采用固定长度二进制帧，每帧 **20 字节**，三个量均为 **32 位 `float`**，按**小端**字节序发送：
+
+```
+AA 55 | CMD | LEN | speed(4B) | position(4B) | current(4B) | CRC_L CRC_H | 0D 0A
+ 帧头   命令  长度     转速          位置           电流           CRC16        帧尾
+```
+
+- 帧头：`AA 55`；帧尾：`0D 0A`
+- `speed`、`position`、`current` 均为小端 32 位 float
+- CRC16 校验前 18 字节（标准 RM CRC16，多项式 0x11021，初值 0xFFFF）
+
+示例：`speed = 100.0 rpm`、`position = 90.0 °`、`current = 1.5 A`
+
+```
+AA 55 | 01 | 0C | 00 00 C8 42 | 00 00 B4 42 | 00 00 C0 3F | CRC_L CRC_H | 0D 0A
+```
 
 ### 编译与烧录
 
-工程使用 STM32CubeMX 6.18.1 生成，构建系统为 CMake + Ninja，工具链为 `arm-none-eabi-gcc`。
+工程使用 STM32CubeMX 生成，构建系统为 CMake + Ninja，工具链为 `arm-none-eabi-gcc`。
 
 ```bash
-cd LED
+cd UART_RecvTag
 cmake --preset Debug
 cmake --build --preset Debug
 ```
 
-编译产物位于 `LED/build/Debug/`，该目录已由 `LED/.gitignore` 忽略，不纳入提交。
+编译产物位于 `UART_RecvTag/build/Debug/`，该目录已由 `UART_RecvTag/.gitignore` 忽略，不纳入提交。
 
 ### 文件结构
 
 ```text
-LED/
+UART_RecvTag/
 |   .clangd
 |   .gitignore
 |   .mxproject
 |   CMakeLists.txt
 |   CMakePresets.json
-|   LED.ioc
+|   RM_Task.ioc
 |   startup_stm32f103xb.s
 |   STM32F103xx_FLASH.ld
 |
@@ -61,6 +91,7 @@ LED/
 |
 +---Core
 |   +---Inc
+|   |       CRC8_CRC16.h
 |   |       dma.h
 |   |       FreeRTOSConfig.h
 |   |       gpio.h
@@ -70,6 +101,7 @@ LED/
 |   |       usart.h
 |   |
 |   \---Src
+|           CRC8_CRC16.c
 |           dma.c
 |           freertos.c
 |           gpio.c
@@ -219,3 +251,14 @@ LED/
                     \---MemMang
                             heap_4.c
 ```
+
+---
+
+## LED（早期单 LED 练习版本）
+
+- 主控：STM32F103C8T6（LQFP48）
+- LED 引脚：PB15，推挽输出，初始低电平
+- 串口：USART1，PA9 为 TX、PA10 为 RX
+- 系统时钟：HSE 8 MHz，PLL 9 倍频，SYSCLK 为 72 MHz
+- 操作系统：FreeRTOS（CMSIS-RTOS V2）
+- `LEDTask` 使用 `osDelayUntil()` 保持约 500 ms 的固定周期，翻转 PB15，并通过 `printf()` 输出翻转次数、实际间隔和系统节拍
