@@ -176,7 +176,6 @@ static void Uart_Start_Receive(void)
   __HAL_DMA_DISABLE_IT(huart1.hdmarx, DMA_IT_HT);
 }
 
-/* 中断里只做：拷贝 → 入队 → 重新武装 */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
   if (huart->Instance != USART1 || Size == 0U) return;
